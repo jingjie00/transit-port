@@ -496,6 +496,32 @@ button.primary {
   background: var(--success-bg);
 }
 
+.join-prompt {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+
+.join-prompt-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.join-prompt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+}
+
 .item-list {
   display: grid;
   gap: 12px;
@@ -757,6 +783,10 @@ code {
 
   .session-pill span {
     max-width: calc(100vw - 72px);
+  }
+
+  .join-prompt-row {
+    grid-template-columns: 1fr;
   }
 
   .item-actions {

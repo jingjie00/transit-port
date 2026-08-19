@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react'
 import {
   Check,
   Clipboard,
@@ -105,6 +112,10 @@ function App() {
   const [sessionName, setSessionName] = useState(() => createDefaultSessionName())
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [pendingJoinSession, setPendingJoinSession] =
+    useState<PublicSession | null>(null)
+  const [joinPassword, setJoinPassword] = useState('')
+  const [showJoinPassword, setShowJoinPassword] = useState(false)
   const [sessions, setSessions] = useState<PublicSession[]>([])
   const [activeRoom, setActiveRoom] = useState('')
   const [activeRoomName, setActiveRoomName] = useState('')
@@ -130,6 +141,7 @@ function App() {
 
   const sessionKeyRef = useRef<SessionKey | null>(null)
   const roomUnsubscribeRef = useRef<(() => void) | null>(null)
+  const joinPasswordInputRef = useRef<HTMLInputElement | null>(null)
   const rtcCleanupsRef = useRef<Map<string, () => void>>(new Map())
   const receiveUrlsRef = useRef<Map<string, string>>(new Map())
   const itemProgressRef = useRef<Map<string, number>>(new Map())
@@ -163,6 +175,12 @@ function App() {
       revokeAllUrls(receiveUrls)
     }
   }, [])
+
+  useEffect(() => {
+    if (!pendingJoinSession) return
+
+    joinPasswordInputRef.current?.focus()
+  }, [pendingJoinSession])
 
   function loadSessionDirectory(
     rawSessions: RawSessionDirectory,
@@ -292,6 +310,8 @@ function App() {
       })
 
       activateSession(roomId, displayName, keyPackage)
+      setPendingJoinSession(null)
+      setJoinPassword('')
       setSessionName(displayName)
       setSessionTone('good')
       setSessionStatus('Session created. Add local items below.')
@@ -299,6 +319,39 @@ function App() {
       setSessionTone('bad')
       setSessionStatus(getErrorMessage(error))
     }
+  }
+
+  function requestSessionOpen(session: PublicSession) {
+    setSessionName(session.name)
+
+    if (session.id === PUBLIC_ROOM_ID) {
+      setPendingJoinSession(null)
+      setJoinPassword('')
+      void enterSession(session.id)
+      return
+    }
+
+    setPendingJoinSession(session)
+    setJoinPassword('')
+    setShowJoinPassword(false)
+    setSessionTone('warn')
+    setSessionStatus(`Enter password for ${session.name}.`)
+  }
+
+  function submitPendingJoin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+
+    if (!pendingJoinSession) return
+
+    const sessionPassword = joinPassword.trim()
+
+    if (!sessionPassword) {
+      setSessionTone('warn')
+      setSessionStatus('Enter a password to open that port.')
+      return
+    }
+
+    void enterSession(pendingJoinSession.id, sessionPassword)
   }
 
   async function enterSession(
@@ -365,6 +418,8 @@ function App() {
       await touchSession(roomId, Object.keys(room.items ?? {}).length)
       leaveLocalSession()
       activateSession(roomId, room.meta.name || roomId, keyPackage)
+      setPendingJoinSession(null)
+      setJoinPassword('')
       setSessionName(room.meta.name || roomId)
       setPassword(passwordOverride)
       setSessionTone('good')
@@ -382,6 +437,8 @@ function App() {
       await prunePublicContent()
       leaveLocalSession()
       activateSession(PUBLIC_ROOM_ID, PUBLIC_ROOM_NAME, keyPackage)
+      setPendingJoinSession(null)
+      setJoinPassword('')
       setSessionName(PUBLIC_ROOM_NAME)
       setPassword('')
       setSessionTone('good')
@@ -1197,28 +1254,55 @@ function App() {
               <SessionDirectory
                 sessions={sessions}
                 activeRoom={activeRoom}
-                onOpen={(session) => {
-                  setSessionName(session.name)
-                  if (session.id === PUBLIC_ROOM_ID) {
-                    void enterSession(session.id)
-                    return
-                  }
-
-                  const sessionPassword =
-                    window
-                      .prompt(`Password for ${session.name}`, password)
-                      ?.trim() ||
-                    ''
-
-                  if (!sessionPassword) {
-                    setSessionTone('warn')
-                    setSessionStatus('Enter a password to open that port.')
-                    return
-                  }
-
-                  void enterSession(session.id, sessionPassword)
-                }}
+                onOpen={requestSessionOpen}
               />
+
+              {pendingJoinSession && (
+                <form className="join-prompt" onSubmit={submitPendingJoin}>
+                  <div className="join-prompt-title">
+                    <KeyRound size={18} />
+                    <span>Password for {pendingJoinSession.name}</span>
+                  </div>
+                  <div className="join-prompt-row">
+                    <div className="input-with-button">
+                      <KeyRound size={18} />
+                      <input
+                        ref={joinPasswordInputRef}
+                        type={showJoinPassword ? 'text' : 'password'}
+                        value={joinPassword}
+                        onChange={(event) => setJoinPassword(event.target.value)}
+                        placeholder="Password"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowJoinPassword((value) => !value)}
+                        title={
+                          showJoinPassword ? 'Hide password' : 'Show password'
+                        }
+                      >
+                        {showJoinPassword ? (
+                          <EyeOff size={18} />
+                        ) : (
+                          <Eye size={18} />
+                        )}
+                      </button>
+                    </div>
+                    <button className="primary" type="submit">
+                      <Lock size={18} />
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingJoinSession(null)
+                        setJoinPassword('')
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
 
               <StatusPanel
                 icon={<Lock />}
