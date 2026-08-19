@@ -1230,9 +1230,7 @@ function App() {
   const serverStoredCount = serverItems.filter(
     (item) => item.transport === 'stored',
   ).length
-  const localLiveCount = serverItems.filter(
-    (item) => item.transport === 'webrtc' && localItemIds.has(item.id),
-  ).length
+  const shouldShowActiveStatus = sessionStatus !== 'Public port opened.'
 
   return (
     <main className={activeRoom ? 'shell app-shell' : 'shell gate-shell'}>
@@ -1496,17 +1494,6 @@ function App() {
             </label>
           )}
 
-          <div className="local-summary">
-            <div>
-              <strong>Local draft</strong>
-              <span>{selectedSize ? formatBytes(selectedSize) : 'empty'}</span>
-            </div>
-            <div>
-              <strong>Live hosted here</strong>
-              <span>{localLiveCount}</span>
-            </div>
-          </div>
-
           <div className="actions">
             <button
               className="primary"
@@ -1518,12 +1505,14 @@ function App() {
               Add to Session
             </button>
           </div>
-              <StatusPanel
-                icon={<Lock />}
-                tone={sessionTone}
-                status={sessionStatus}
-                progress={sessionProgress}
-              />
+          {shouldShowActiveStatus && (
+            <StatusPanel
+              icon={<Lock />}
+              tone={sessionTone}
+              status={sessionStatus}
+              progress={sessionProgress}
+            />
+          )}
             </section>
 
             <section className="panel">
