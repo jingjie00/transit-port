@@ -1,8 +1,11 @@
 import {
   useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type ReactNode,
 } from 'react'
@@ -131,6 +134,7 @@ function App() {
   const [textValue, setTextValue] = useState('')
   const [fileValue, setFileValue] = useState<File | null>(null)
   const [fileInputVersion, setFileInputVersion] = useState(0)
+  const [isFileDragging, setIsFileDragging] = useState(false)
 
   const [serverItems, setServerItems] = useState<SessionItem[]>([])
   const [localItemIds, setLocalItemIds] = useState<Set<string>>(() => new Set())
@@ -154,6 +158,36 @@ function App() {
     if (kind === 'text') return encodeText(textValue).byteLength
     return fileValue?.size ?? 0
   }, [fileValue, kind, textValue])
+
+  const selectFile = useCallback(
+    (file: File, source: 'chosen' | 'dropped' | 'pasted') => {
+      setKind('file')
+      setFileValue(file)
+      setIsFileDragging(false)
+      setFileInputVersion((current) => current + 1)
+      setSessionTone('good')
+      setSessionStatus(
+        `${source === 'pasted' ? 'Image pasted' : 'File selected'}: ${
+          file.name
+        }`,
+      )
+    },
+    [],
+  )
+
+  const handleWindowPaste = useCallback(
+    (event: globalThis.ClipboardEvent) => {
+      if (!activeRoom || kind !== 'file') return
+
+      const file = getFileFromClipboard(event)
+
+      if (!file) return
+
+      event.preventDefault()
+      selectFile(file, 'pasted')
+    },
+    [activeRoom, kind, selectFile],
+  )
 
   useEffect(() => {
     const receiveUrls = receiveUrlsRef.current
@@ -186,6 +220,12 @@ function App() {
 
     joinPasswordInputRef.current?.focus()
   }, [pendingJoinSession])
+
+  useEffect(() => {
+    window.addEventListener('paste', handleWindowPaste)
+
+    return () => window.removeEventListener('paste', handleWindowPaste)
+  }, [handleWindowPaste])
 
   function loadSessionDirectory(
     rawSessions: RawSessionDirectory,
@@ -1122,7 +1162,44 @@ function App() {
   function resetPayloadInput() {
     if (kind === 'text') setTextValue('')
     setFileValue(null)
+    setIsFileDragging(false)
     setFileInputVersion((current) => current + 1)
+  }
+
+  function handleFilePaste(event: ClipboardEvent) {
+    const file = getFileFromClipboard(event)
+
+    if (!file) return
+
+    event.preventDefault()
+    selectFile(file, 'pasted')
+  }
+
+  function handleFileDrag(event: DragEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    setIsFileDragging(true)
+  }
+
+  function handleFileDragLeave(event: DragEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsFileDragging(false)
+    }
+  }
+
+  function handleFileDrop(event: DragEvent) {
+    event.preventDefault()
+    event.stopPropagation()
+    setIsFileDragging(false)
+
+    const file = event.dataTransfer.files?.[0]
+
+    if (!file) return
+
+    selectFile(file, 'dropped')
   }
 
   function resetResults() {
@@ -1390,7 +1467,15 @@ function App() {
               />
             </label>
           ) : (
-            <label className="dropzone">
+            <label
+              className={isFileDragging ? 'dropzone dragging' : 'dropzone'}
+              onDragEnter={handleFileDrag}
+              onDragOver={handleFileDrag}
+              onDragLeave={handleFileDragLeave}
+              onDrop={handleFileDrop}
+              onPaste={handleFilePaste}
+              tabIndex={0}
+            >
               <Upload size={28} />
               <strong>{fileValue ? fileValue.name : 'Choose a file'}</strong>
               <span>
@@ -1398,13 +1483,14 @@ function App() {
                   ? `${formatBytes(fileValue.size)} · ${
                       fileValue.type || 'unknown type'
                     }`
-                  : 'Images and small files work best with server temp mode.'}
+                  : 'Click, paste an image, or drop a file here.'}
               </span>
               <input
                 key={fileInputVersion}
                 type="file"
                 onChange={(event) =>
-                  setFileValue(event.target.files?.[0] ?? null)
+                  event.target.files?.[0] &&
+                  selectFile(event.target.files[0], 'chosen')
                 }
               />
             </label>
@@ -1903,6 +1989,45 @@ function randomFourDigits() {
   const bytes = crypto.getRandomValues(new Uint16Array(1))
 
   return String(bytes[0] % 10_000).padStart(4, '0')
+}
+
+function getFileFromClipboard(event: ClipboardEvent | globalThis.ClipboardEvent) {
+  const files = Array.from(event.clipboardData?.files ?? [])
+  const directImage = files.find((file) => file.type.startsWith('image/'))
+
+  if (directImage) return renamePastedImage(directImage)
+
+  const items = Array.from(event.clipboardData?.items ?? [])
+
+  for (const item of items) {
+    if (item.kind !== 'file' || !item.type.startsWith('image/')) continue
+
+    const file = item.getAsFile()
+    if (file) return renamePastedImage(file)
+  }
+
+  return null
+}
+
+function renamePastedImage(file: File) {
+  const extension = getImageExtension(file.type)
+  const fallbackName = `pasted-image-${Date.now()}.${extension}`
+
+  if (file.name && !file.name.startsWith('image.')) return file
+
+  return new File([file], fallbackName, {
+    lastModified: file.lastModified || Date.now(),
+    type: file.type || 'image/png',
+  })
+}
+
+function getImageExtension(type: string) {
+  if (type === 'image/jpeg') return 'jpg'
+  if (type === 'image/webp') return 'webp'
+  if (type === 'image/gif') return 'gif'
+  if (type === 'image/avif') return 'avif'
+
+  return 'png'
 }
 
 function getSessionRemainingMs(session: PublicSession, now: number) {

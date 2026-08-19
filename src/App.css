@@ -288,6 +288,13 @@
   cursor: pointer;
 }
 
+.dropzone:focus-visible,
+.dropzone.dragging {
+  border-color: var(--accent);
+  background: var(--success-bg);
+  outline: 0;
+}
+
 .dropzone input {
   display: none;
 }
