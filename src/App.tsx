@@ -117,6 +117,7 @@ function App() {
   const [joinPassword, setJoinPassword] = useState('')
   const [showJoinPassword, setShowJoinPassword] = useState(false)
   const [sessions, setSessions] = useState<PublicSession[]>([])
+  const [currentTime, setCurrentTime] = useState(() => getCurrentTime())
   const [activeRoom, setActiveRoom] = useState('')
   const [activeRoomName, setActiveRoomName] = useState('')
   const [sessionStatus, setSessionStatus] = useState(
@@ -166,10 +167,14 @@ function App() {
     const expireTimer = window.setInterval(() => {
       loadSessionDirectory(rawSessionsRef.current)
     }, 60_000)
+    const clockTimer = window.setInterval(() => {
+      setCurrentTime(getCurrentTime())
+    }, 1000)
 
     return () => {
       stopAllRtc(rtcCleanups)
       window.clearInterval(expireTimer)
+      window.clearInterval(clockTimer)
       unsubscribeSessions?.()
       roomUnsubscribeRef.current?.()
       revokeAllUrls(receiveUrls)
@@ -1254,6 +1259,7 @@ function App() {
               <SessionDirectory
                 sessions={sessions}
                 activeRoom={activeRoom}
+                currentTime={currentTime}
                 onOpen={requestSessionOpen}
               />
 
@@ -1550,34 +1556,51 @@ function App() {
 function SessionDirectory({
   sessions,
   activeRoom,
+  currentTime,
   onOpen,
 }: {
   sessions: PublicSession[]
   activeRoom: string
+  currentTime: number
   onOpen: (session: PublicSession) => void
 }) {
+  const visibleSessions = sessions.filter(
+    (session) =>
+      session.isPublic || getSessionRemainingMs(session, currentTime) > 0,
+  )
+
   return (
     <section className="session-directory">
-      {sessions.length === 0 ? (
+      {visibleSessions.length === 0 ? (
         <p className="empty-state">No sessions yet.</p>
       ) : (
         <div className="session-pills">
-          {sessions.map((session) => (
-            <button
-              className={
-                activeRoom === session.id ? 'session-pill active' : 'session-pill'
-              }
-              key={session.id}
-              type="button"
-              disabled={activeRoom === session.id}
-              onClick={() => onOpen(session)}
-              title={`${session.itemCount} item${
-                session.itemCount === 1 ? '' : 's'
-              }, ${formatRelativeTime(session.updatedAt)}`}
-            >
-              <span>{session.name}</span>
-            </button>
-          ))}
+          {visibleSessions.map((session) => {
+            const remainingMs = getSessionRemainingMs(session, currentTime)
+            const countdown = session.isPublic
+              ? 'always open'
+              : `${formatCountdown(remainingMs)} left`
+
+            return (
+              <button
+                className={
+                  activeRoom === session.id
+                    ? 'session-pill active'
+                    : 'session-pill'
+                }
+                key={session.id}
+                type="button"
+                disabled={activeRoom === session.id}
+                onClick={() => onOpen(session)}
+                title={`${session.itemCount} item${
+                  session.itemCount === 1 ? '' : 's'
+                }, ${countdown}, ${formatRelativeTime(session.updatedAt)}`}
+              >
+                <span>{session.name}</span>
+                <small>{countdown}</small>
+              </button>
+            )
+          })}
         </div>
       )}
     </section>
@@ -1880,6 +1903,30 @@ function randomFourDigits() {
   const bytes = crypto.getRandomValues(new Uint16Array(1))
 
   return String(bytes[0] % 10_000).padStart(4, '0')
+}
+
+function getSessionRemainingMs(session: PublicSession, now: number) {
+  if (session.isPublic) return Number.POSITIVE_INFINITY
+
+  const expiresAt = Math.min(
+    session.expiresAt || 0,
+    (session.updatedAt || 0) + PORT_IDLE_MS,
+  )
+
+  return Math.max(0, expiresAt - now)
+}
+
+function formatCountdown(value: number) {
+  if (!Number.isFinite(value)) return 'always open'
+
+  const totalSeconds = Math.max(0, Math.ceil(value / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+
+  if (hours > 0) return `${hours}h ${minutes}m`
+
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
 function formatRelativeTime(value: number) {
