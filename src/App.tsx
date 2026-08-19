@@ -133,6 +133,7 @@ function App() {
   const [kind, setKind] = useState<TransferKind>('text')
   const [textValue, setTextValue] = useState('')
   const [fileValue, setFileValue] = useState<File | null>(null)
+  const [filePreviewUrl, setFilePreviewUrl] = useState('')
   const [fileInputVersion, setFileInputVersion] = useState(0)
   const [isFileDragging, setIsFileDragging] = useState(false)
 
@@ -147,6 +148,7 @@ function App() {
   const sessionKeyRef = useRef<SessionKey | null>(null)
   const roomUnsubscribeRef = useRef<(() => void) | null>(null)
   const joinPasswordInputRef = useRef<HTMLInputElement | null>(null)
+  const filePreviewUrlRef = useRef('')
   const rtcCleanupsRef = useRef<Map<string, () => void>>(new Map())
   const receiveUrlsRef = useRef<Map<string, string>>(new Map())
   const itemProgressRef = useRef<Map<string, number>>(new Map())
@@ -165,6 +167,17 @@ function App() {
       setFileValue(file)
       setIsFileDragging(false)
       setFileInputVersion((current) => current + 1)
+
+      if (filePreviewUrlRef.current) {
+        URL.revokeObjectURL(filePreviewUrlRef.current)
+      }
+
+      const previewUrl = file.type.startsWith('image/')
+        ? URL.createObjectURL(file)
+        : ''
+
+      filePreviewUrlRef.current = previewUrl
+      setFilePreviewUrl(previewUrl)
       setSessionTone('good')
       setSessionStatus(
         `${source === 'pasted' ? 'Image pasted' : 'File selected'}: ${
@@ -211,6 +224,7 @@ function App() {
       window.clearInterval(clockTimer)
       unsubscribeSessions?.()
       roomUnsubscribeRef.current?.()
+      if (filePreviewUrlRef.current) URL.revokeObjectURL(filePreviewUrlRef.current)
       revokeAllUrls(receiveUrls)
     }
   }, [])
@@ -724,6 +738,7 @@ function App() {
     })
     await touchSession(roomId, serverItems.length + 1)
     setItemProgress(itemId, 100)
+    showLocalImageResult(itemId, manifest, payload)
     resetPayloadInput()
     setSessionTone('good')
     setSessionStatus('Local item is now encrypted and stored on server.')
@@ -814,6 +829,7 @@ function App() {
       sdp: offer.sdp,
     })
     await touchSession(roomId, serverItems.length + 1)
+    showLocalImageResult(itemId, manifest, payload)
 
     const unsubscribeAnswer = onValue(
       ref(db, `rooms/${roomId}/items/${itemId}/signal/answer`),
@@ -1093,6 +1109,33 @@ function App() {
     }))
   }
 
+  function showLocalImageResult(
+    itemId: string,
+    manifest: PrivateManifest,
+    payload: Uint8Array,
+  ) {
+    if (manifest.kind !== 'file' || !manifest.mime.startsWith('image/')) return
+
+    const previousUrl = receiveUrlsRef.current.get(itemId)
+
+    if (previousUrl) URL.revokeObjectURL(previousUrl)
+
+    const blob = new Blob([toBlobPart(payload)], { type: manifest.mime })
+    const url = URL.createObjectURL(blob)
+
+    receiveUrlsRef.current.set(itemId, url)
+    setResults((current) => ({
+      ...current,
+      [itemId]: {
+        kind: 'file',
+        name: manifest.name,
+        mime: manifest.mime,
+        size: manifest.size,
+        url,
+      },
+    }))
+  }
+
   function createManifest(
     itemTransport: TransferTransport,
     size: number,
@@ -1163,6 +1206,12 @@ function App() {
     if (kind === 'text') setTextValue('')
     setFileValue(null)
     setIsFileDragging(false)
+    if (filePreviewUrlRef.current) {
+      URL.revokeObjectURL(filePreviewUrlRef.current)
+      filePreviewUrlRef.current = ''
+    }
+
+    setFilePreviewUrl('')
     setFileInputVersion((current) => current + 1)
   }
 
@@ -1474,7 +1523,15 @@ function App() {
               onPaste={handleFilePaste}
               tabIndex={0}
             >
-              <Upload size={28} />
+              {filePreviewUrl ? (
+                <img
+                  className="upload-image-preview"
+                  src={filePreviewUrl}
+                  alt={fileValue?.name || 'Selected image'}
+                />
+              ) : (
+                <Upload size={28} />
+              )}
               <strong>{fileValue ? fileValue.name : 'Choose a file'}</strong>
               <span>
                 {fileValue

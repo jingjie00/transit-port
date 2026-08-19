@@ -295,6 +295,15 @@
   outline: 0;
 }
 
+.upload-image-preview {
+  width: min(100%, 360px);
+  max-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  object-fit: contain;
+  background: var(--surface);
+}
+
 .dropzone input {
   display: none;
 }
