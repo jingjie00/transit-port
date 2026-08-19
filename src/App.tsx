@@ -90,6 +90,11 @@ type SessionItem = PrivateManifest & {
   totalChunks: number
 }
 
+type LocalLiveSource = {
+  manifest: PrivateManifest
+  payload: Uint8Array
+}
+
 type PublicSession = {
   id: string
   name: string
@@ -139,6 +144,9 @@ function App() {
 
   const [serverItems, setServerItems] = useState<SessionItem[]>([])
   const [localItemIds, setLocalItemIds] = useState<Set<string>>(() => new Set())
+  const [receiverItemIds, setReceiverItemIds] = useState<Set<string>>(
+    () => new Set(),
+  )
   const [results, setResults] = useState<Record<string, ReceiveResult>>({})
   const [expandedTextIds, setExpandedTextIds] = useState<Set<string>>(
     () => new Set(),
@@ -152,7 +160,9 @@ function App() {
   const rtcCleanupsRef = useRef<Map<string, () => void>>(new Map())
   const receiveUrlsRef = useRef<Map<string, string>>(new Map())
   const itemProgressRef = useRef<Map<string, number>>(new Map())
+  const localLiveSourcesRef = useRef<Map<string, LocalLiveSource>>(new Map())
   const localItemIdsRef = useRef<Set<string>>(new Set())
+  const receiverItemIdsRef = useRef<Set<string>>(new Set())
   const rawSessionsRef = useRef<RawSessionDirectory>(null)
   const sessionNameTouchedRef = useRef(false)
 
@@ -600,6 +610,17 @@ function App() {
 
       try {
         const manifest = await decryptJson<PrivateManifest>(item.manifest, key)
+        const isLocalLive = localItemIdsRef.current.has(id)
+        const isReceiverLive = receiverItemIdsRef.current.has(id)
+
+        if (
+          manifest.transport === 'webrtc' &&
+          !isLocalLive &&
+          !isReceiverLive &&
+          item.meta.status !== 'waiting'
+        ) {
+          continue
+        }
 
         decryptedItems.push({
           ...manifest,
@@ -759,11 +780,41 @@ function App() {
       1,
       Math.ceil(payload.byteLength / WEBRTC_CHUNK_SIZE),
     )
+
+    markLocalItem(itemId)
+    localLiveSourcesRef.current.set(itemId, { manifest, payload })
+
+    await set(ref(db, `rooms/${roomId}/items/${itemId}`), {
+      meta: {
+        version: 1,
+        transport: 'webrtc',
+        status: 'waiting',
+        createdAt,
+        totalChunks,
+        size: payload.byteLength,
+      } satisfies PublicItemMeta,
+      manifest: encryptedManifest,
+    } satisfies TransferItem)
+
+    await publishLiveOffer(roomId, itemId, payload, key)
+    await touchSession(roomId, serverItems.length + 1)
+    showLocalImageResult(itemId, manifest, payload)
+    resetPayloadInput()
+    setSessionTone('warn')
+    setSessionStatus('Live item is listed on server, but hosted locally here.')
+  }
+
+  async function publishLiveOffer(
+    roomId: string,
+    itemId: string,
+    payload: Uint8Array,
+    key: CryptoKey,
+  ) {
+    const db = getFirebaseDatabase()
     const pc = new RTCPeerConnection(rtcConfig)
     const channel = pc.createDataChannel('transfer', { ordered: true })
     const cleanupFns: Array<() => void> = []
 
-    markLocalItem(itemId)
     rtcCleanupsRef.current.get(itemId)?.()
     rtcCleanupsRef.current.set(itemId, () => {
       cleanupFns.forEach((cleanup) => cleanup())
@@ -810,17 +861,11 @@ function App() {
         })
     }
 
-    await set(ref(db, `rooms/${roomId}/items/${itemId}`), {
-      meta: {
-        version: 1,
-        transport: 'webrtc',
-        status: 'waiting',
-        createdAt,
-        totalChunks,
-        size: payload.byteLength,
-      } satisfies PublicItemMeta,
-      manifest: encryptedManifest,
-    } satisfies TransferItem)
+    setItemProgress(itemId, 0)
+    await remove(ref(db, `rooms/${roomId}/items/${itemId}/signal`))
+    await update(ref(db, `rooms/${roomId}/items/${itemId}/meta`), {
+      status: 'waiting',
+    })
 
     const offer = await pc.createOffer()
     await pc.setLocalDescription(offer)
@@ -828,8 +873,6 @@ function App() {
       type: offer.type,
       sdp: offer.sdp,
     })
-    await touchSession(roomId, serverItems.length + 1)
-    showLocalImageResult(itemId, manifest, payload)
 
     const unsubscribeAnswer = onValue(
       ref(db, `rooms/${roomId}/items/${itemId}/signal/answer`),
@@ -852,10 +895,37 @@ function App() {
       },
     )
     cleanupFns.push(unsubscribeCandidates)
+  }
 
-    resetPayloadInput()
-    setSessionTone('warn')
-    setSessionStatus('Live item is listed on server, but hosted locally here.')
+  async function reliveLiveItem(item: SessionItem) {
+    if (!activeRoom || !sessionKeyRef.current) return
+
+    const source = localLiveSourcesRef.current.get(item.id)
+
+    if (!source) {
+      setSessionTone('warn')
+      setSessionStatus('This live item is no longer available in this browser.')
+      return
+    }
+
+    try {
+      setSessionProgress(0)
+      setSessionTone('idle')
+      setSessionStatus(`Reliving ${item.name}...`)
+      await publishLiveOffer(
+        activeRoom,
+        item.id,
+        source.payload,
+        sessionKeyRef.current.key,
+      )
+      await touchSession(activeRoom, serverItems.length)
+      showLocalImageResult(item.id, source.manifest, source.payload)
+      setSessionTone('warn')
+      setSessionStatus(`${item.name} is live again.`)
+    } catch (error) {
+      setSessionTone('bad')
+      setSessionStatus(getErrorMessage(error))
+    }
   }
 
   async function openStoredItem(item: SessionItem) {
@@ -933,6 +1003,7 @@ function App() {
         throw new Error('No live WebRTC offer found for this item.')
       }
 
+      markReceiverItem(item.id)
       const pc = new RTCPeerConnection(rtcConfig)
       const cleanupFns: Array<() => void> = []
       const receivedChunks: Uint8Array[] = []
@@ -1011,6 +1082,10 @@ function App() {
 
       setSessionStatus('Connected. Waiting for encrypted live chunks...')
     } catch (error) {
+      unmarkReceiverItem(item.id)
+      void update(ref(getFirebaseDatabase(), `rooms/${activeRoom}/items/${item.id}/meta`), {
+        status: 'failed',
+      })
       setSessionTone('bad')
       setSessionStatus(getErrorMessage(error))
     }
@@ -1056,13 +1131,16 @@ function App() {
     roomUnsubscribeRef.current = null
     sessionKeyRef.current = null
     localItemIdsRef.current = new Set()
+    receiverItemIdsRef.current = new Set()
     itemProgressRef.current = new Map()
+    localLiveSourcesRef.current = new Map()
     setActiveRoom('')
     setActiveRoomName('')
     setSessionName(createDefaultSessionName(sessions))
     sessionNameTouchedRef.current = false
     setServerItems([])
     setLocalItemIds(new Set())
+    setReceiverItemIds(new Set())
     setSessionProgress(0)
     resetResults()
   }
@@ -1155,6 +1233,19 @@ function App() {
   function markLocalItem(id: string) {
     localItemIdsRef.current = new Set(localItemIdsRef.current).add(id)
     setLocalItemIds(new Set(localItemIdsRef.current))
+  }
+
+  function markReceiverItem(id: string) {
+    receiverItemIdsRef.current = new Set(receiverItemIdsRef.current).add(id)
+    setReceiverItemIds(new Set(receiverItemIdsRef.current))
+  }
+
+  function unmarkReceiverItem(id: string) {
+    const next = new Set(receiverItemIdsRef.current)
+
+    next.delete(id)
+    receiverItemIdsRef.current = next
+    setReceiverItemIds(next)
   }
 
   async function touchSession(roomId: string, itemCount: number) {
@@ -1589,6 +1680,7 @@ function App() {
             }
             items={serverItems}
             localItemIds={localItemIds}
+            receiverItemIds={receiverItemIds}
             renderAction={(item) => {
               if (item.transport === 'stored') {
                 return (
@@ -1604,6 +1696,30 @@ function App() {
               }
 
               if (localItemIds.has(item.id)) {
+                if (
+                  item.transport === 'webrtc' &&
+                  (item.status === 'complete' || item.status === 'failed')
+                ) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => void reliveLiveItem(item)}
+                    >
+                      <RadioTower size={18} />
+                      Relive
+                    </button>
+                  )
+                }
+
+                return (
+                  <span className="label local">
+                    <Wifi size={15} />
+                    Here
+                  </span>
+                )
+              }
+
+              if (receiverItemIds.has(item.id)) {
                 return (
                   <span className="label local">
                     <Wifi size={15} />
@@ -1666,21 +1782,19 @@ function App() {
         </>
       )}
 
-      {!activeRoom && (
-        <footer className="site-credit">
-          <a
-            href="https://github.com/jingjie00/transit-port"
-            rel="noreferrer"
-            target="_blank"
-          >
-            transit-port
-          </a>
-          <span>Built by Tan Jing Jie (Jay)</span>
-          <a href="https://jingjietan.com" rel="noreferrer" target="_blank">
-            jingjietan.com
-          </a>
-        </footer>
-      )}
+      <footer className="site-credit">
+        <a
+          href="https://github.com/jingjie00/transit-port"
+          rel="noreferrer"
+          target="_blank"
+        >
+          https://github.com/jingjie00/transit-port
+        </a>
+        <span>Built by Tan Jing Jie (Jay)</span>
+        <a href="https://jingjietan.com" rel="noreferrer" target="_blank">
+          jingjietan.com
+        </a>
+      </footer>
     </main>
   )
 }
@@ -1743,12 +1857,14 @@ function ItemList({
   emptyText,
   items,
   localItemIds,
+  receiverItemIds,
   renderAction,
   renderResult,
 }: {
   emptyText: string
   items: SessionItem[]
   localItemIds: Set<string>
+  receiverItemIds: Set<string>
   renderAction: (item: SessionItem) => ReactNode
   renderResult?: (item: SessionItem) => ReactNode
 }) {
@@ -1766,6 +1882,7 @@ function ItemList({
         <div className="items">
           {items.map((item) => {
             const isLocal = localItemIds.has(item.id)
+            const isReceiver = receiverItemIds.has(item.id)
             const place =
               item.transport === 'stored'
                 ? isLocal
@@ -1773,7 +1890,9 @@ function ItemList({
                   : 'server'
                 : isLocal
                   ? 'local live here'
-                  : 'remote live'
+                  : isReceiver
+                    ? 'received here'
+                    : 'remote live'
 
             return (
               <article className="item-row" key={item.id}>

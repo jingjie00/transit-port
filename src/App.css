@@ -727,6 +727,7 @@ button.primary {
 .site-credit a {
   color: var(--text-strong);
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
 .site-credit a:hover {
