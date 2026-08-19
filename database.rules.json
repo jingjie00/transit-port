@@ -1,0 +1,18 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "sessions": {
+      ".read": true,
+      "$roomId": {
+        ".write": "$roomId.matches(/^[a-z0-9-]{1,64}$/) && (!newData.exists() || (newData.child('name').isString() && newData.child('expiresAt').isNumber() && newData.child('expiresAt').val() <= now + 3900000))"
+      }
+    },
+    "rooms": {
+      "$roomId": {
+        ".read": "$roomId.matches(/^[a-z0-9-]{1,64}$/)",
+        ".write": "$roomId.matches(/^[a-z0-9-]{1,64}$/) && (!newData.exists() || (newData.child('meta').exists() && newData.child('meta/name').isString() && newData.child('meta/expiresAt').isNumber() && newData.child('meta/expiresAt').val() <= now + 3900000))"
+      }
+    }
+  }
+}
